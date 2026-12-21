@@ -2,6 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 
 const IDLE = { status: 'STANDBY', message: 'AWAITING COMMAND', settings: {}, input: '--', signal: 0, monitor: false };
 const stopTracks = stream => stream?.getTracks().forEach(track => track.stop());
+function releaseMonitor(session) {
+  const node = session.monitorNode;
+  if (node) {
+    node.onprocessorerror = node.port.onmessage = null;
+    node.port.postMessage('stop');
+    node.port.close();
+    node.disconnect();
+    session.monitorNode = null;
+  }
+  if (session.monitorConnected) session.source.disconnect(node || session.ctx.destination);
+  session.monitorConnected = false;
+}
 function dispose(session) {
   if (!session || session.disposed) return;
   session.disposed = true;
@@ -9,8 +21,8 @@ function dispose(session) {
   session.removeEnded?.();
   stopTracks(session.probe);
   stopTracks(session.stream);
+  releaseMonitor(session);
   session.source?.disconnect();
-  session.monitorConnected = false;
   session.analyser?.disconnect();
   if (session.ctx && session.ctx.state !== 'closed') session.ctx.close().catch(() => {});
 }
@@ -53,14 +65,38 @@ export default function useStreamInput(enabled) {
       if (!current()) return;
       if (wanted) {
         if (session.ctx.state !== 'running') throw new Error('AUDIO CONTEXT SUSPENDED');
-        if (!session.monitorConnected) session.source.connect(session.ctx.destination);
+        const { ctx, source } = session;
+        if (ctx.audioWorklet && window.AudioWorkletNode) {
+          if (!session.monitorModule) session.monitorModule = ctx.audioWorklet.addModule('/stream/monitor.js');
+          await session.monitorModule;
+          if (!current()) return;
+          const node = new window.AudioWorkletNode(ctx, 'usb-monitor', { outputChannelCount: [2] });
+          session.monitorNode = node;
+          node.port.onmessage = ({ data }) => {
+            if (current()) setState(prev => ({ ...prev, monitorBuffering: data === 'buffering' }));
+          };
+          node.onprocessorerror = () => {
+            if (!current()) return;
+            releaseMonitor(session);
+            session.monitorWanted = false;
+            setState(prev => ({ ...prev, monitor: false, monitorBuffering: false, message: 'MONITOR AUDIO ERROR' }));
+          };
+          node.connect(ctx.destination);
+          source.connect(node);
+        } else {
+          // Legacy browsers without AudioWorklet retain direct monitoring.
+          source.connect(ctx.destination);
+        }
       } else if (session.monitorConnected) {
-        session.source.disconnect(session.ctx.destination);
+        releaseMonitor(session);
       }
       session.monitorConnected = wanted;
-      setState(previous => ({ ...previous, monitor: wanted, message: wanted ? 'MONITOR ON' : 'MONITOR OFF' }));
+      const monitorBuffering = !!session.monitorNode;
+      setState(previous => ({ ...previous, monitor: wanted, monitorBuffering, message: wanted ? 'MONITOR ON' : 'MONITOR OFF' }));
     } catch {
       if (!current()) return;
+      releaseMonitor(session);
+      session.monitorModule = null;
       session.monitorWanted = !!session.monitorConnected;
       setState(previous => ({ ...previous, monitor: !!session.monitorConnected, message: 'MONITOR AUDIO ERROR' }));
     }

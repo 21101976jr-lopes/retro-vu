@@ -47,7 +47,7 @@ export default function StreamDisplay({ geometry, baseWidth, baseHeight, capture
     idle: 'Toque em TRANSMITIR para escolher a fonte.',
     opening: 'Aguardando a entrada e a permissão de áudio.',
     capture: capture.kind==='voice'?'MICROFONE':capture.kind==='player'?'PLAYER LOCAL':'USB CONECTADO',
-    monitor: 'Sem áudio? Selecione a saída de mídia no Android.',
+    monitor: capture.monitorBuffering ? 'Preparando áudio · 5 segundos' : 'Sem áudio? Selecione a saída de mídia no Android.',
   }[mode];
   const receiving = network.role === 'receive';
   if (network.role && !issue && !capture.monitor) {

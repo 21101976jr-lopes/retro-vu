@@ -248,6 +248,31 @@ describe('STREAM USB input', () => {
     expect(media.getUserMedia).not.toHaveBeenCalled();
     expect(window.AudioContext).not.toHaveBeenCalled();
   });
+  test('USB monitor buffers independently and discards its audio on restart', async () => {
+    const original = window.AudioWorkletNode;
+    ctx.audioWorklet = { addModule: jest.fn().mockResolvedValue() };
+    window.AudioWorkletNode = jest.fn(() => ({
+      port: { postMessage: jest.fn(), close: jest.fn() }, connect: jest.fn(), disconnect: jest.fn()
+    }));
+    try {
+      await begin();
+      const button = screen.getByRole('button', { name: 'MONITOR', exact: true });
+      fireEvent.click(button);
+      await screen.findByText(/Preparando áudio/);
+      const node = window.AudioWorkletNode.mock.results[0].value;
+      expect(source.connect.mock.calls).toEqual([[analyser], [node]]);
+      expect(node.connect).toHaveBeenCalledWith(ctx.destination);
+      act(() => node.port.onmessage({ data: 'playing' }));
+      expect(screen.queryByText(/Preparando áudio/)).toBeNull();
+      fireEvent.click(button);
+      expect(source.disconnect).toHaveBeenCalledWith(node);
+      expect(node.port.close).toHaveBeenCalled();
+      fireEvent.click(button);
+      await screen.findByText(/Preparando áudio/);
+      expect(window.AudioWorkletNode).toHaveBeenCalledTimes(2);
+      expect(ctx.audioWorklet.addModule).toHaveBeenCalledTimes(1);
+    } finally { window.AudioWorkletNode = original; }
+  });
   test('MONITOR toggles only the output of the existing source; SIGNAL and USB remain active', async () => {
     await begin();
     const button = screen.getByRole('button', { name: 'MONITOR', exact: true });
