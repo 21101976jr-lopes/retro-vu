@@ -239,16 +239,9 @@ export default function App() {
   const startAnim = useCallback(() => {
     if (animRef.current) cancelAnimationFrame(animRef.current);
     let timeBuf;
-    let lastFrame = -Infinity;
-    const tick = (now) => {
+    const tick = () => {
       const activeAnalyser = streamAnalyserRef.current || analyserRef.current;
       if (!activeAnalyser) { animRef.current = null; return; }
-      // Avoid driving the entire player at 90/120 Hz on mobile displays.
-      if (now - lastFrame < 16) {
-        animRef.current = requestAnimationFrame(tick);
-        return;
-      }
-      lastFrame = now;
       // ── Domínio de tempo: pico + RMS (como Winamp) ──
       if (timeBuf?.length !== activeAnalyser.fftSize) timeBuf = new Uint8Array(activeAnalyser.fftSize);
       activeAnalyser.getByteTimeDomainData(timeBuf);
