@@ -318,7 +318,14 @@ export default function App() {
 
   const playbackRef=useRef(null);
   const playbackRevision=useRef(0);
+  const meterRef = useRef(null);
+  const releaseMeter = useCallback(() => {
+    meterRef.current?.();
+    meterRef.current = null;
+  }, []);
+  useEffect(() => releaseMeter, [releaseMeter]);
   const attachPlayer = useCallback(() => {
+    releaseMeter();
     ensureCtx();
     if (!audioElSrcRef.current) {
       const src=audioCtxRef.current.createMediaElementSource(audioElRef.current);
@@ -332,13 +339,45 @@ export default function App() {
       return session;
     }
     return playerSession;
-  },[ensureCtx,playerSession]);
+  },[ensureCtx,playerSession,releaseMeter]);
+  const attachMeter = useCallback(() => {
+    const audio = audioElRef.current;
+    if (!audio || audioElSrcRef.current || meterRef.current) return;
+    const capture = audio.captureStream || audio.mozCaptureStream;
+    if (!capture) return attachPlayer();
+    try {
+      ensureCtx();
+      const stream = capture.call(audio);
+      let tap;
+      const refresh = () => {
+        tap?.disconnect();
+        tap = null;
+        if (!stream.getAudioTracks().some(track => track.readyState !== 'ended')) return;
+        // Measure a copy only. The media element keeps its original speaker route.
+        tap = audioCtxRef.current.createMediaStreamSource(stream);
+        tap.connect(analyserRef.current);
+      };
+      meterRef.current = () => {
+        stream.removeEventListener('addtrack', refresh);
+        stream.removeEventListener('removetrack', refresh);
+        tap?.disconnect();
+        stream.getTracks().forEach(track => track.stop());
+      };
+      stream.addEventListener('addtrack', refresh);
+      stream.addEventListener('removetrack', refresh);
+      refresh();
+    } catch {
+      releaseMeter();
+      attachPlayer();
+    }
+  }, [attachPlayer, ensureCtx, releaseMeter]);
   const handlePlay = useCallback((transmit=false) => {
     if (!audioElRef.current) { alert('Carregue uma música primeiro (LOAD / ABRIR).'); return; }
     if(voice.session || voice.status==='OPENING'){voice.stop();setVoiceSending(false);}
     if(!streamInput.session)setSourceKind('player');
     // Ordinary LOAD / PLAY stays on the native media output.
-    if(transmit===true || playerSending || pendingPlayerTransmit.current || isPowered || audioElSrcRef.current) attachPlayer();
+    if(transmit===true || playerSending || pendingPlayerTransmit.current || audioElSrcRef.current) attachPlayer();
+    else if(isPowered) attachMeter();
     const revision=++playbackRevision.current;
     audioElRef.current.play().then(()=>{
       if(revision!==playbackRevision.current||audioElRef.current.paused)return;
@@ -348,7 +387,7 @@ export default function App() {
       setIsPlaying(false);setIsListening(false);alert('Erro: '+err.message);
     });
     setAudioMode('player');
-  }, [attachPlayer,voice,streamInput.session,playerSending,isPowered]);
+  }, [attachPlayer,attachMeter,voice,streamInput.session,playerSending,isPowered]);
   playbackRef.current=handlePlay;
   const loadTrack=useCallback((index,play=false)=>{
     const list=playlistRef.current,file=list.files[index];if(!file)return;
@@ -432,7 +471,7 @@ export default function App() {
 
   // POWER – música NÃO para ao trocar de tela
   const handlePower = () => {
-    if(!isPowered && isPlaying && !streamAnalyser) attachPlayer();
+    if(!isPowered && isPlaying && !streamAnalyser) attachMeter();
     setIsPowered(!isPowered);setScreen(isPowered?'radio':'vu');
   };
   useEffect(() => () => { if(animRef.current)cancelAnimationFrame(animRef.current); }, []);
@@ -587,7 +626,7 @@ export default function App() {
               width: `${780 / 3070 * 100}%`, height: `${225 / 2048 * 100}%` }} />
 
           {/* POWER */}
-          <div onClick={handlePower}
+          <div role="button" aria-label="Abrir VU" onClick={handlePower}
                style={{ ...S.hs, left: '3%', top: '7%', width: '17%', height: '28%' }} />
 
           {/* MIC */}
@@ -773,7 +812,7 @@ export default function App() {
 
           {/* Hotspot VOLTAR — canto inferior esquerdo (usuário adiciona imagem do botão) */}
           <div
-            onClick={() => { setIsPowered(false); setScreen('radio'); pauseAnim(); }}
+            onClick={() => { releaseMeter(); setIsPowered(false); setScreen('radio'); pauseAnim(); }}
             style={{
               position: 'absolute',
               left: '1%',

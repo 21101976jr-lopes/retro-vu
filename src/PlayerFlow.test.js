@@ -25,6 +25,31 @@ beforeEach(()=>{
 afterEach(()=>{jest.restoreAllMocks();delete window.AudioContext;delete window.showDirectoryPicker;delete window.showOpenFilePicker;});
 async function stream(){fireEvent.click(screen.getByRole('button',{name:'STREAM',exact:true}));await act(async()=>images.find(i=>i.src==='/images/stream.png').onload());}
 async function transmit(kind){fireEvent.click(screen.getByRole('button',{name:'TRANSMITIR',exact:true}));fireEvent.click(screen.getByRole('button',{name:kind,exact:true}));fireEvent.click(within(screen.getByRole('dialog',{name:'Transmitir áudio'})).getByRole('button',{name:'TRANSMITIR',exact:true}));await act(async()=>{await Promise.resolve();});}
+test('opening VU measures a side stream without redirecting or restarting the local song',async()=>{
+ const originalObserver=window.ResizeObserver;
+ window.ResizeObserver=class { observe(){} disconnect(){} };
+ try {
+ const view=render(<App/>);
+ fireEvent.change(screen.getByLabelText('Arquivos de áudio'),{target:{files:[new File(['a'],'song.wav',{type:'audio/wav'})]}});
+ const stream=Object.assign(new EventTarget(),{getAudioTracks:()=>[track],getTracks:()=>[track]});
+ audio.captureStream=jest.fn(()=>stream);
+ fireEvent.click(screen.getByRole('button',{name:'PLAY',exact:true}));
+ await waitFor(()=>expect(audio.paused).toBe(false));
+ const pauses=audio.pause.mock.calls.length;
+ fireEvent.click(screen.getByLabelText('Abrir VU'));
+ const ctx=contexts[0];
+ expect(ctx.createMediaElementSource).not.toHaveBeenCalled();
+ expect(ctx.createMediaStreamSource).toHaveBeenCalledWith(stream);
+ const tap=ctx.createMediaStreamSource.mock.results[0].value;
+ expect(tap.connect).not.toHaveBeenCalledWith(ctx.destination);
+ expect(audio.play).toHaveBeenCalledTimes(1);
+ expect(audio.pause).toHaveBeenCalledTimes(pauses);
+ stream.dispatchEvent(new Event('addtrack'));
+ expect(tap.disconnect).toHaveBeenCalled();
+ view.unmount();
+ expect(track.stop).toHaveBeenCalled();
+ } finally { window.ResizeObserver=originalObserver; }
+});
 test('local playback stays native until REC needs the audio graph',async()=>{
  render(<App/>);
  fireEvent.change(screen.getByLabelText('Arquivos de áudio'),{target:{files:[new File(['a'],'song.wav',{type:'audio/wav'})]}});
