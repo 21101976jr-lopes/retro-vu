@@ -27,16 +27,16 @@ export default function useStreamRecorder(session) {
     try { const message=await exportRecording(file);setState(s=>({...s,message,exporting:false})); }
     catch(error){setState(s=>({...s,exporting:false,message:error.name==='AbortError'?'Exportação cancelada. WAV preservado no aplicativo.':`Exportação não concluída: ${error.message}. WAV preservado.`}));}
   }
-  function toggle() {
+  function toggle(input = session) {
     const o = owner.current;
     if (o.current) { stop(); return; }
-    if (!session?.ready || (session.stream && session.stream.getAudioTracks()[0]?.readyState !== 'live')) {
+    if (!input?.ready || (input.stream && input.stream.getAudioTracks()[0]?.readyState !== 'live')) {
       setState(s=>({...s,status:'error',message:'REC: ative uma fonte ou conecte RECEBER.'})); return;
     }
     o.revision++;
     navigator.storage?.persist?.().catch(()=>{});
     setState({...IDLE,status:'starting',message:'PREPARANDO WAV'});
-    const recorder = new WavRecorder(session, values => {
+    const recorder = new WavRecorder(input, values => {
       if (!o.mounted || o.current !== recorder) return;
       if (values.status === 'available') {
         o.file=values.file;o.files=[values.file,...o.files];o.current=null;setFiles([...o.files]);

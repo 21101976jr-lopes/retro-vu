@@ -25,6 +25,19 @@ beforeEach(()=>{
 afterEach(()=>{jest.restoreAllMocks();delete window.AudioContext;delete window.showDirectoryPicker;delete window.showOpenFilePicker;});
 async function stream(){fireEvent.click(screen.getByRole('button',{name:'STREAM',exact:true}));await act(async()=>images.find(i=>i.src==='/images/stream.png').onload());}
 async function transmit(kind){fireEvent.click(screen.getByRole('button',{name:'TRANSMITIR',exact:true}));fireEvent.click(screen.getByRole('button',{name:kind,exact:true}));fireEvent.click(within(screen.getByRole('dialog',{name:'Transmitir áudio'})).getByRole('button',{name:'TRANSMITIR',exact:true}));await act(async()=>{await Promise.resolve();});}
+test('local playback stays native until REC needs the audio graph',async()=>{
+ render(<App/>);
+ fireEvent.change(screen.getByLabelText('Arquivos de áudio'),{target:{files:[new File(['a'],'song.wav',{type:'audio/wav'})]}});
+ fireEvent.click(screen.getByRole('button',{name:'PLAY',exact:true}));
+ await waitFor(()=>expect(audio.paused).toBe(false));
+ expect(window.AudioContext).not.toHaveBeenCalled();
+ await stream();
+ expect(window.AudioContext).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'REC',exact:true}));
+ await screen.findByText('REC ATIVO');
+ expect(contexts[0].createMediaElementSource).toHaveBeenCalledWith(audio);
+ expect(audio.paused).toBe(false);
+});
 test('folder → RADIO arrows → STREAM arrows → append/cancel replace → open PLAYER transmission uses one source',async()=>{
  render(<App/>);const files=['a.wav','b.wav','c.wav'].map(n=>new File(['pcm'],n,{type:'audio/wav'}));
  window.showDirectoryPicker=jest.fn().mockResolvedValue({async *values(){for(const file of files)yield {kind:'file',name:file.name,getFile:async()=>file};}});
@@ -63,7 +76,7 @@ test('RADIO MIC and STREAM voice transmission share one capture, PLAYER releases
  render(<App/>);fireEvent.change(screen.getByLabelText('Arquivos de áudio'),{target:{files:[new File(['a'],'song.wav',{type:'audio/wav'})]}});
  fireEvent.click(screen.getByRole('button',{name:'PLAY',exact:true}));await act(async()=>{await Promise.resolve();});
  fireEvent.click(screen.getByRole('button',{name:'MIC',exact:true}));await waitFor(()=>expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1));await act(async()=>{await Promise.resolve();});
- expect(audio.paused).toBe(true);expect(contexts[1].createMediaStreamSource).toHaveBeenCalledTimes(1);expect(StreamTransport).not.toHaveBeenCalled();
+ expect(audio.paused).toBe(true);expect(contexts[0].createMediaStreamSource).toHaveBeenCalledTimes(1);expect(StreamTransport).not.toHaveBeenCalled();
  await stream();expect(screen.getByText('MIC ATIVO')).toBeInTheDocument();await transmit('MICROFONE');await waitFor(()=>expect(StreamTransport).toHaveBeenCalledTimes(1));expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledTimes(1);
  fireEvent.click(screen.getByRole('button',{name:'VOLTAR',exact:true}));expect(track.stop).not.toHaveBeenCalled();
  fireEvent.click(screen.getByRole('button',{name:'PLAYER',exact:true}));await act(async()=>{await Promise.resolve();});

@@ -226,7 +226,7 @@ export default function App() {
 
   const ensureCtx = useCallback(() => {
     if (!audioCtxRef.current)
-      audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'playback' });
     if (audioCtxRef.current.state === 'suspended') audioCtxRef.current.resume();
     if (!analyserRef.current) {
       const an = audioCtxRef.current.createAnalyser();
@@ -238,11 +238,19 @@ export default function App() {
 
   const startAnim = useCallback(() => {
     if (animRef.current) cancelAnimationFrame(animRef.current);
-    const tick = () => {
+    let timeBuf;
+    let lastFrame = -Infinity;
+    const tick = (now) => {
       const activeAnalyser = streamAnalyserRef.current || analyserRef.current;
       if (!activeAnalyser) { animRef.current = null; return; }
+      // Avoid driving the entire player at 90/120 Hz on mobile displays.
+      if (now - lastFrame < 16) {
+        animRef.current = requestAnimationFrame(tick);
+        return;
+      }
+      lastFrame = now;
       // ── Domínio de tempo: pico + RMS (como Winamp) ──
-      const timeBuf = new Uint8Array(activeAnalyser.fftSize);
+      if (timeBuf?.length !== activeAnalyser.fftSize) timeBuf = new Uint8Array(activeAnalyser.fftSize);
       activeAnalyser.getByteTimeDomainData(timeBuf);
 
       let peak = 0, sumSq = 0;
@@ -310,10 +318,7 @@ export default function App() {
 
   const playbackRef=useRef(null);
   const playbackRevision=useRef(0);
-  const handlePlay = useCallback(() => {
-    if (!audioElRef.current) { alert('Carregue uma música primeiro (LOAD / ABRIR).'); return; }
-    if(voice.session || voice.status==='OPENING'){voice.stop();setVoiceSending(false);}
-    if(!streamInput.session)setSourceKind('player');
+  const attachPlayer = useCallback(() => {
     ensureCtx();
     if (!audioElSrcRef.current) {
       const src=audioCtxRef.current.createMediaElementSource(audioElRef.current);
@@ -321,26 +326,36 @@ export default function App() {
       const bus=audioCtxRef.current.createGain();bus.channelCount=2;bus.channelCountMode='explicit';
       src.connect(bus);bus.connect(analyserRef.current);bus.connect(audioCtxRef.current.destination);
       audioElSrcRef.current=bus;
-      setPlayerSession({ready:true,kind:'player',ctx:audioCtxRef.current,source:bus,analyser:analyserRef.current,
-        settings:{sampleRate:audioCtxRef.current.sampleRate,channelCount:2,sampleSize:16}});
+      const session={ready:true,kind:'player',ctx:audioCtxRef.current,source:bus,analyser:analyserRef.current,
+        settings:{sampleRate:audioCtxRef.current.sampleRate,channelCount:2,sampleSize:16}};
+      setPlayerSession(session);
+      return session;
     }
+    return playerSession;
+  },[ensureCtx,playerSession]);
+  const handlePlay = useCallback((transmit=false) => {
+    if (!audioElRef.current) { alert('Carregue uma música primeiro (LOAD / ABRIR).'); return; }
+    if(voice.session || voice.status==='OPENING'){voice.stop();setVoiceSending(false);}
+    if(!streamInput.session)setSourceKind('player');
+    // Ordinary LOAD / PLAY stays on the native media output.
+    if(transmit===true || playerSending || pendingPlayerTransmit.current || isPowered || audioElSrcRef.current) attachPlayer();
     const revision=++playbackRevision.current;
     audioElRef.current.play().then(()=>{
       if(revision!==playbackRevision.current||audioElRef.current.paused)return;
-      setIsPlaying(true);setIsListening(true);startAnim();
+      setIsPlaying(true);setIsListening(true);
     }).catch(err=>{
       if(revision!==playbackRevision.current||err.name==='AbortError')return;
       setIsPlaying(false);setIsListening(false);alert('Erro: '+err.message);
     });
     setAudioMode('player');
-  }, [ensureCtx,startAnim,voice,streamInput.session]);
+  }, [attachPlayer,voice,streamInput.session,playerSending,isPowered]);
   playbackRef.current=handlePlay;
   const loadTrack=useCallback((index,play=false)=>{
     const list=playlistRef.current,file=list.files[index];if(!file)return;
     list.index=index;setQueueIndex(index);
     let audio=audioElRef.current;
     if(!audio){
-      audio=new Audio();audioElRef.current=audio;
+      audio=new Audio();audio.preload='auto';audioElRef.current=audio;
       audio.addEventListener('timeupdate',()=>{if(audio.duration>0)setProgress(audio.currentTime/audio.duration);});
       audio.addEventListener('ended',()=>{
         const q=playlistRef.current,index=nextTrack(q.index,q.files.length,{repeat:q.repeat,shuffle:q.shuffle});
@@ -399,7 +414,7 @@ export default function App() {
     if(kind==='usb'){voice.stop();setVoiceSending(false);handlePause();streamInput.toggleCapture();}
     else if(kind==='voice'){handlePause();setAudioMode('mic');setVoiceSending(true);voice.start();}
     else if(!audioElRef.current){voice.stop();setVoiceSending(false);pendingPlayerTransmit.current=true;setPlaylistOpen(true);openLoad();}
-    else{handlePlay();setPlayerMonitor(true);setPlayerSending(true);}
+    else{handlePlay(true);setPlayerMonitor(true);setPlayerSending(true);}
   }
   function toggleMonitor(){
     if(sourceKind==='usb')streamInput.toggleMonitor();
@@ -417,15 +432,17 @@ export default function App() {
 
   // POWER – música NÃO para ao trocar de tela
   const handlePower = () => {
-    if(isPowered)pauseAnim();else startAnim();
+    if(!isPowered && isPlaying && !streamAnalyser) attachPlayer();
     setIsPowered(!isPowered);setScreen(isPowered?'radio':'vu');
   };
   useEffect(() => () => { if(animRef.current)cancelAnimationFrame(animRef.current); }, []);
 
   useEffect(() => {
-    if (streamAnalyser && (screen === 'vu' || screen === 'strobe')) startAnim();
-    return () => { if (streamAnalyser) pauseAnim(); };
-  }, [streamAnalyser, screen, startAnim, pauseAnim]);
+    if ((streamAnalyser || isPlaying) && (screen === 'vu' || screen === 'strobe')) {
+      startAnim();
+      return pauseAnim;
+    }
+  }, [streamAnalyser, isPlaying, screen, startAnim, pauseAnim]);
 
   // ─── Layout VU ───────────────────────────────────────────────────
   const { w: PW, h: PH } = panelDims;
@@ -487,7 +504,11 @@ export default function App() {
                 : label === 'RECEBER' ? async () => { pendingPlayerTransmit.current=false;const pending = recording.stop(); if (pending) await pending; streamInput.stop();voice.stop();setVoiceSending(false);handlePause();if(playerSending&&!playerMonitor)audioElSrcRef.current?.connect(audioCtxRef.current.destination);setPlayerSending(false);setPlayerMonitor(false); if (streamNetwork.role === 'send') streamNetwork.stop(); streamNetwork.toggleReceive(); }
                 : label === 'PLAY / STOP' ? streamNetwork.role==='receive'?streamNetwork.togglePlay:audioElRef.current?()=>audioElRef.current.paused?handlePlay():handlePause():undefined
                 : label === 'MONITOR' ? toggleMonitor
-                : label === 'REC' ? recording.toggle : undefined}
+                : label === 'REC' ? () => {
+                  if (sourceKind==='player' && !playerSession && audioElRef.current && streamNetwork.role!=='receive')
+                    recording.toggle(attachPlayer());
+                  else recording.toggle();
+                } : undefined}
               style={{ ...S.hs, background: 'transparent', border: 0, padding: 0,
                 left: `${(STREAM.BUTTON_X - STREAM.BUTTON_W / 2) / STREAM.WIDTH * 100}%`,
                 top: `${(centerY - STREAM.BUTTON_H / 2) / STREAM.HEIGHT * 100}%`,
