@@ -1,4 +1,5 @@
 import useDigitalTheme from './useDigitalTheme';
+import { localNeedle } from './needle';
 import {setPwaBusy} from './pwa';
 import useVoiceInput from './useVoiceInput';
 import { nextTrack } from './playlist';
@@ -239,7 +240,8 @@ export default function App() {
   const startAnim = useCallback(() => {
     if (animRef.current) cancelAnimationFrame(animRef.current);
     let timeBuf;
-    const tick = () => {
+    let lastTick;
+    const tick = (now) => {
       const activeAnalyser = streamAnalyserRef.current || analyserRef.current;
       if (!activeAnalyser) { animRef.current = null; return; }
       // ── Domínio de tempo: pico + RMS (como Winamp) ──
@@ -265,8 +267,25 @@ export default function App() {
       const rawLevel = Math.tanh(combined * gain * 4);
 
       // VU needle com inércia
-      const target = VU.MIN_ANGLE + rawLevel * (VU.MAX_ANGLE - VU.MIN_ANGLE);
-      currentAngleRef.current += (target - currentAngleRef.current) * DAMPING;
+      const span = VU.MAX_ANGLE - VU.MIN_ANGLE;
+      const elapsed = lastTick == null ? 1000 / 60 : Math.min(100, now - lastTick);
+      lastTick = now;
+      if (streamAnalyserRef.current) {
+        const target = VU.MIN_ANGLE + rawLevel * span;
+        currentAngleRef.current += (target - currentAngleRef.current) * DAMPING;
+      } else {
+        // Only the local needle uses the latest ~12 ms; lights keep the full window.
+        const n = Math.min(512, timeBuf.length);
+        let recentPeak = 0, energy = 0;
+        for (let i = timeBuf.length - n; i < timeBuf.length; i++) {
+          const value = (timeBuf[i] - 128) / 128;
+          recentPeak = Math.max(recentPeak, Math.abs(value));
+          energy += value * value;
+        }
+        const level = (0.3 * recentPeak + 0.7 * Math.sqrt(energy / n)) * gain;
+        const previous = (currentAngleRef.current - VU.MIN_ANGLE) / span;
+        currentAngleRef.current = VU.MIN_ANGLE + span * localNeedle(previous, level, elapsed);
+      }
       setNeedleAngle(currentAngleRef.current);
 
       // Válvulas L e R com leve variação independente
